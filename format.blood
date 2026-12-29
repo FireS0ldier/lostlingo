@@ -1,0 +1,111 @@
+/// Reading `printf`-style placeholders the way Foundation does.
+namespace lostlingo
+
+/// What kind of argument a placeholder takes. Mixing kinds can crash an app.
+@derive(Copy, Eq, Show)
+pub enum ArgKind { Object, Integer, Float, Text, Character, Pointer }
+
+/// One placeholder: the argument it reads (from 1) and its kind.
+@derive(Copy, Eq, Show)
+pub struct Placeholder {
+    pub position: u64,
+    pub kind: ArgKind,
+}
+
+/// The placeholders of a text, and the names used as `%#@name@`.
+pub struct Parsed {
+    pub placeholders: Vec<Placeholder>,
+    pub names: Vec<str>,
+}
+
+pub fn ArgKind.label(k: ArgKind) -> str {
+    match k {
+        .Object => "%@",
+        .Integer => "a whole number such as %lld",
+        .Float => "a decimal number such as %f",
+        .Text => "%s",
+        .Character => "%c",
+        .Pointer => "%p",
+    }
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn kind_of(c: u8) -> Option<ArgKind> {
+    match c {
+        '@' => .Some(.Object),
+        'd' | 'i' | 'u' | 'x' | 'X' | 'o' | 'D' | 'U' | 'O' => .Some(.Integer),
+        'f' | 'F' | 'e' | 'E' | 'g' | 'G' | 'a' | 'A' => .Some(.Float),
+        's' | 'S' => .Some(.Text),
+        'c' | 'C' => .Some(.Character),
+        'p' => .Some(.Pointer),
+        _ => .None,
+    }
+}
+
+/// The kind named by a bare specifier such as `lld` or `@`.
+pub fn kind_of_specifier(spec: str) -> Option<ArgKind> {
+    if spec.is_empty() { return .None }
+    kind_of(spec.byte(spec.len() - 1))
+}
+
+/// Parses every placeholder of `text`. A `%` that starts no placeholder is plain text, so
+/// "50 % off" has none. `%arg`, used inside substitutions, is skipped.
+pub fn parse_format(text: str) -> Parsed {
+    let out = Parsed { placeholders: [], names: [] }
+    let n = text.len()
+    let next: u64 = 1
+    let i: u64 = 0
+    while i < n {
+        if text.byte(i) != '%' {
+            i += 1
+            continue
+        }
+        let j = i + 1
+        if j < n && text.byte(j) == '%' {
+            i = j + 1
+            continue
+        }
+        if j + 3 <= n && text.byte(j) == 'a' && text.byte(j + 1) == 'r' && text.byte(j + 2) == 'g' {
+            i = j + 3
+            continue
+        }
+        // An explicit position: digits followed by `$`.
+        let position: u64 = 0
+        let k = j
+        while k < n && is_digit(text.byte(k)) && k - j < 4 {
+            position = position * 10 + (text.byte(k) - '0').to_u64()
+            k += 1
+        }
+        if k > j && k < n && text.byte(k) == '$' { j = k + 1 } else { position = 0 }
+
+        // `%#@name@` refers to a substitution.
+        if j + 1 < n && text.byte(j) == '#' && text.byte(j + 1) == '@' {
+            let from = j + 2
+            let end = from
+            while end < n && text.byte(end) != '@' { end += 1 }
+            if end < n {
+                let name: str = text[from..end]
+                out.names.push(name.clone())
+                i = end + 1
+                continue
+            }
+        }
+        while j < n && (text.byte(j) == '-' || text.byte(j) == '+' || text.byte(j) == '#' || text.byte(j) == '0' || text.byte(j) == '\'') { j += 1 }
+        while j < n && (is_digit(text.byte(j)) || text.byte(j) == '.') { j += 1 }
+        while j < n && (text.byte(j) == 'l' || text.byte(j) == 'h' || text.byte(j) == 'q' || text.byte(j) == 'z' || text.byte(j) == 't' || text.byte(j) == 'j' || text.byte(j) == 'L') { j += 1 }
+        if j < n {
+            if kind_of(text.byte(j)) is .Some(kind) {
+                if position == 0 {
+                    position = next
+                    next += 1
+                }
+                out.placeholders.push(Placeholder { position, kind })
+                i = j + 1
+                continue
+            }
+        }
+        i += 1
+    }
+    out
+}

@@ -1,0 +1,26 @@
+name: LostLingo
+description: Finds broken and missing translations in Xcode String Catalogs
+branding:
+  icon: check-circle
+  color: red
+inputs:
+  args:
+    description: Options and paths, such as "--languages de,fr MyApp"
+    default: "."
+runs:
+  using: composite
+  steps:
+    - name: Install Blood and build lostlingo
+      shell: bash
+      run: |
+        curl -fsSL https://blood-lang.org/install.sh -o "$RUNNER_TEMP/blood-install.sh"
+        sh "$RUNNER_TEMP/blood-install.sh" --version 0.0.26
+        cd "$GITHUB_ACTION_PATH"
+        "$HOME/.blood/bin/blood" build lostlingo.main -o "$RUNNER_TEMP/lostlingo"
+    - name: Check String Catalogs
+      shell: bash
+      env:
+        LOSTLINGO_ARGS: ${{ inputs.args }}
+      run: |
+        read -r -a args <<< "$LOSTLINGO_ARGS"
+        "$RUNNER_TEMP/lostlingo" --github "${args[@]}"

@@ -1,0 +1,30 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "%lld days left" : {
+      "localizations" : {
+        "de" : {
+          "variations" : {
+            "plural" : {
+              "one" : { "stringUnit" : { "state" : "translated", "value" : "Noch 1 Tag" } }
+            }
+          }
+        }
+      }
+    },
+    "%@ sent %lld photos" : {
+      "localizations" : {
+        "de" : { "stringUnit" : { "state" : "translated", "value" : "%lld Fotos von %@" } }
+      }
+    },
+    "Cancel" : {
+      "localizations" : {
+        "de" : { "stringUnit" : { "state" : "needs_review", "value" : "Abbrechen" } }
+      }
+    },
+    "Delete account" : {
+
+    }
+  },
+  "version" : "1.0"
+}

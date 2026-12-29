@@ -1,0 +1,330 @@
+/// The rules, applied to one parsed String Catalog.
+namespace lostlingo
+
+@derive(Copy, Eq, Show)
+pub enum Severity { Error, Warning }
+
+/// One problem in one file.
+pub struct Finding {
+    pub severity: Severity,
+    pub rule: str,
+    pub key: str,
+    pub lang: str,
+    pub line: u64,
+    pub message: str,
+}
+
+pub struct RuleInfo { pub name: str, pub severity: Severity, pub about: str }
+
+pub fn rules() -> Vec<RuleInfo> {
+    [
+        RuleInfo { name: "missing", severity: .Error, about: "a language has no translation" },
+        RuleInfo { name: "empty", severity: .Error, about: "a translation is empty" },
+        RuleInfo { name: "placeholder", severity: .Error, about: "placeholders differ from the source text" },
+        RuleInfo { name: "substitution", severity: .Error, about: "%#@name@ has no matching substitution" },
+        RuleInfo { name: "plural-other", severity: .Error, about: "a plural has no \"other\" form" },
+        RuleInfo { name: "app-name", severity: .Error, about: "a Siri phrase lacks $${applicationName}" },
+        RuleInfo { name: "plural-form", severity: .Warning, about: "a plural form the language uses is missing" },
+        RuleInfo { name: "needs-review", severity: .Warning, about: "a translation is marked for review" },
+        RuleInfo { name: "stale", severity: .Warning, about: "Xcode no longer finds the key in the code" },
+        RuleInfo { name: "whitespace", severity: .Warning, about: "spaces or line breaks at the edges differ" },
+    ]
+}
+
+pub struct Options {
+    /// Languages every key must have. Empty: every language that appears in the file.
+    pub languages: Vec<str> = []
+    pub ignore: Vec<str> = []
+}
+
+/// The file isn't a String Catalog.
+pub struct NotACatalog { pub message: str }
+
+priv struct Unit {
+    /// Where the text sits, such as `one` or `iphone / other`; empty for plain texts.
+    path: str,
+    state: str,
+    value: str,
+    /// Plural category directly above the text, if any.
+    category: str,
+}
+
+priv struct Linter {
+    options: Options,
+    out: Vec<Finding>,
+    key: str,
+    line: u64,
+}
+
+priv fn Linter.add(mut l: Linter, rule: str, lang: str, message: str) {
+    if l.options.ignore.contains(rule) { return }
+    let severity = Severity.Error
+    for r in rules() {
+        if r.name == rule { severity = r.severity }
+    }
+    l.out.push(Finding {
+        severity,
+        rule: rule.clone(),
+        key: l.key.clone(),
+        lang: lang.clone(),
+        line: l.line,
+        message: message.clone(),
+    })
+}
+
+priv fn text_field(v: std.json.Value, name: str) -> str {
+    if v.get_view(name) is .Some(f) { return f.as_str() ?? "" }
+    ""
+}
+
+priv fn keys_of(v: std.json.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .Object { keys, .. } {
+        for i in 0..keys.len() { out.push(keys[i].clone()) }
+    }
+    out
+}
+
+priv fn read_unit(node: std.json.Value, path: str, category: str, mut out: Vec<Unit>) {
+    if node.get_view("stringUnit") is .Some(u) {
+        out.push(Unit {
+            path: path.clone(),
+            state: text_field(u, "state"),
+            value: text_field(u, "value"),
+            category: category.clone(),
+        })
+    }
+    if node.get_view("variations") is .Some(kinds) {
+        for kind in keys_of(kinds) {
+            if kinds.get_view(kind) is .Some(forms) {
+                for form in keys_of(forms) {
+                    if forms.get_view(form) is .Some(child) {
+                        let p = if path.is_empty() { form.clone() } else { "$path / $form" }
+                        read_unit(child, p, if kind == "plural" { form } else { category }, mut out)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Checks each plural below `node`, at any depth.
+priv fn check_plurals(mut l: Linter, node: std.json.Value, lang: str) {
+    let .Some(kinds) = node.get_view("variations") else { return }
+    for kind in keys_of(kinds) {
+        let .Some(forms) = kinds.get_view(kind) else { continue }
+        let names = keys_of(forms)
+        if kind == "plural" {
+            if !names.contains("other") {
+                l.add("plural-other", lang, "the plural has no \"other\" form")
+            }
+            let missing: Vec<str> = []
+            for c in needed_categories(lang) {
+                if !names.contains(c) { missing.push(c.clone()) }
+            }
+            if missing.len() > 0 {
+                l.add("plural-form", lang, "the plural lacks: ${std.text.join(missing, ", ")}")
+            }
+        }
+        for name in names {
+            if forms.get_view(name) is .Some(child) { check_plurals(mut l, child, lang) }
+        }
+    }
+}
+
+/// The arguments of `text`, with substitutions resolved through `loc`.
+priv fn arguments(mut l: Linter, text: str, loc: Option<view std.json.Value>, lang: str) -> Vec<Placeholder> {
+    let parsed = parse_format(text)
+    let out = parsed.placeholders.clone()
+    let position: u64 = out.len() + 1
+    for name in parsed.names {
+        let found = false
+        if loc is .Some(node) {
+            if node.get_view("substitutions") is .Some(subs) {
+                if subs.get_view(name) is .Some(sub) {
+                    found = true
+                    let at = position
+                    if sub.get_view("argNum") is .Some(n) { at = n.as_u64() ?? position }
+                    let kind = kind_of_specifier(text_field(sub, "formatSpecifier")) ?? ArgKind.Integer
+                    out.push(Placeholder { position: at, kind })
+                    position += 1
+                }
+            }
+        }
+        if !found { l.add("substitution", lang, "%#@$name@ has no substitution named \"$name\"") }
+    }
+    out
+}
+
+priv fn kind_at(all: Vec<Placeholder>, position: u64) -> Option<ArgKind> {
+    for p in all {
+        if p.position == position { return .Some(p.kind) }
+    }
+    .None
+}
+
+priv fn compare(mut l: Linter, source: Vec<Placeholder>, target: Vec<Placeholder>, u: Unit, lang: str) {
+    let suffix = if u.path.is_empty() { "" } else { " (form: ${u.path})" }
+    for t in target {
+        if kind_at(source, t.position) is .Some(want) {
+            if want != t.kind {
+                l.add("placeholder", lang, "argument ${t.position} is ${want.label()} in the source, but ${t.kind.label()} here$suffix")
+            }
+        } else {
+            l.add("placeholder", lang, "argument ${t.position} (${t.kind.label()}) does not exist in the source$suffix")
+        }
+    }
+    // "1 day" may leave out the number, so only `other` has to use every argument.
+    if !u.category.is_empty() && u.category != "other" { return }
+    let seen: Vec<u64> = []
+    for s in source {
+        if seen.contains(s.position) { continue }
+        seen.push(s.position)
+        if kind_at(target, s.position).is_none() {
+            l.add("placeholder", lang, "argument ${s.position} (${s.kind.label()}) is missing$suffix")
+        }
+    }
+}
+
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' }
+
+priv fn edges_differ(a: str, b: str) -> bool {
+    if a.is_empty() || b.is_empty() { return false }
+    is_space(a.byte(0)) != is_space(b.byte(0)) || is_space(a.byte(a.len() - 1)) != is_space(b.byte(b.len() - 1))
+}
+
+priv fn check_phrases(mut l: Linter, set_: std.json.Value, lang: str) {
+    let .Some(values) = set_.get_view("values") else { return }
+    if values.len() == 0 {
+        l.add("empty", lang, "the list of phrases is empty")
+        return
+    }
+    for i in 0..values.len() {
+        if values.at_view(i) is .Some(v) {
+            let phrase = v.as_str() ?? ""
+            if !phrase.contains("$${applicationName}") {
+                l.add("app-name", lang, "the phrase \"$phrase\" lacks $${applicationName}")
+            }
+        }
+    }
+}
+
+priv fn check_language(mut l: Linter, entry: std.json.Value, lang: str, source_lang: str) {
+    let locs = entry.get_view("localizations")
+    let loc: Option<view std.json.Value> = .None
+    let source_loc: Option<view std.json.Value> = .None
+    if locs is .Some(all) {
+        loc = all.get_view(lang)
+        source_loc = all.get_view(source_lang)
+    }
+    let .Some(node) = loc else {
+        // Xcode shows the key itself in the source language.
+        if lang != source_lang { l.add("missing", lang, "no translation") }
+        return
+    }
+    if node.get_view("stringSet") is .Some(phrases) {
+        check_phrases(mut l, phrases, lang)
+        return
+    }
+    let units: Vec<Unit> = []
+    read_unit(node, "", "", mut units)
+    if units.len() == 0 {
+        l.add("missing", lang, "no translation")
+        return
+    }
+    check_plurals(mut l, node, lang)
+
+    // The arguments the code passes: from the source text, or from the key if there is none.
+    let source_units: Vec<Unit> = []
+    if source_loc is .Some(s) { read_unit(s, "", "", mut source_units) }
+    let source_text = l.key.clone()
+    for u in source_units {
+        if u.category.is_empty() || u.category == "other" { source_text = u.value.clone() }
+    }
+    let quiet = Linter { options: Options {}, out: [], key: "", line: 0 }
+    let source_args = arguments(mut quiet, source_text, source_loc, source_lang)
+
+    for u in units {
+        let suffix = if u.path.is_empty() { "" } else { " (form: ${u.path})" }
+        if u.state == "new" && lang != source_lang {
+            l.add("missing", lang, "marked as new, not translated yet$suffix")
+            continue
+        }
+        if u.value.is_empty() {
+            if !source_text.is_empty() { l.add("empty", lang, "the translation is empty$suffix") }
+            continue
+        }
+        if u.state == "needs_review" { l.add("needs-review", lang, "marked for review$suffix") }
+        let args = arguments(mut l, u.value, loc, lang)
+        if lang != source_lang {
+            compare(mut l, source_args, args, u, lang)
+            if source_units.len() > 0 && edges_differ(source_text, u.value) {
+                l.add("whitespace", lang, "spaces or line breaks at the edges differ from the source$suffix")
+            }
+        }
+    }
+    if node.get_view("substitutions") is .Some(subs) {
+        for name in keys_of(subs) {
+            if subs.get_view(name) is .Some(sub) { check_plurals(mut l, sub, lang) }
+        }
+    }
+}
+
+/// 1-based line of byte `at`, continuing a count that reached `line` at byte `from`.
+priv fn line_at(text: str, from: u64, line: u64, at: u64) -> u64 {
+    let n = line
+    for i in from..at {
+        if text.byte(i) == '\n' { n += 1 }
+    }
+    n
+}
+
+/// Checks the text of one `.xcstrings` file.
+pub fn lint(text: str, move options: Options) -> Vec<Finding> fails { std.json.Bad, NotACatalog } {
+    let root = std.json.Value.parse(text)?
+    let source_lang = text_field(root, "sourceLanguage")
+    if source_lang.is_empty() { fail NotACatalog { message: "no \"sourceLanguage\"; is this a String Catalog?" } }
+    let .Some(strings) = root.get_view("strings") else {
+        fail NotACatalog { message: "no \"strings\"; is this a String Catalog?" }
+    }
+    let keys = keys_of(strings)
+
+    let languages = options.languages.clone()
+    if languages.len() == 0 {
+        let seen: Set<str> = Set.new()
+        for k in keys {
+            if strings.get_view(k) is .Some(e) {
+                if e.get_view("localizations") is .Some(locs) {
+                    for lang in keys_of(locs) {
+                        if seen.insert(lang.clone()) { languages.push(lang.clone()) }
+                    }
+                }
+            }
+        }
+        languages.sort()
+    }
+    if !languages.contains(source_lang) { languages.push(source_lang.clone()) }
+
+    let l = Linter { options: move options, out: [], key: "", line: 1 }
+    let offset = text.find("\"strings\"") ?? 0
+    let line = line_at(text, 0, 1, offset)
+    for k in keys {
+        let .Some(entry) = strings.get_view(k) else { continue }
+        // Keys keep their order, so each search starts where the last one ended.
+        let at = text.find_from("${std.json.encode(k)} :", offset) ?? (text.find_from("${std.json.encode(k)}:", offset) ?? offset)
+        line = line_at(text, offset, line, at)
+        offset = at
+        l.key = k.clone()
+        l.line = line
+        if entry.get_view("shouldTranslate") is .Some(t) {
+            if t.as_bool() == .Some(false) { continue }
+        }
+        if text_field(entry, "extractionState") == "stale" {
+            l.add("stale", "", "Xcode no longer finds this key in the code")
+            continue
+        }
+        if k.trim().is_empty() { continue }
+        for lang in languages { check_language(mut l, entry, lang, source_lang) }
+    }
+    l.out.clone()
+}

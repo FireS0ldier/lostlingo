@@ -1,0 +1,193 @@
+/// `lostlingo`: a linter for Xcode String Catalogs.
+namespace lostlingo
+
+const VERSION: str = "0.1.0"
+
+const HELP: str = """
+lostlingo: finds broken and missing translations in Xcode String Catalogs
+
+Usage:
+  lostlingo [OPTIONS] [PATH...]
+
+PATH is an .xcstrings file or a folder to search. Default: the current folder.
+
+Options:
+  --languages LIST   languages every key must have, such as de,fr
+                     (default: every language used in the file)
+  --ignore LIST      rules to skip, such as stale,needs-review
+  --strict           fail on warnings too
+  --github           print annotations for GitHub Actions
+  --rules            list the rules
+  --help, --version
+
+Exit code: 0 no errors, 1 errors found, 2 a file or option was wrong.
+"""
+
+/// A message for the user; the program exits with 2.
+pub struct Refused { pub message: str }
+
+pub struct Settings {
+    pub paths: Vec<str>,
+    pub languages: Vec<str>,
+    pub ignore: Vec<str>,
+    pub strict: bool,
+    pub github: bool,
+}
+
+priv fn split_list(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split(",") {
+        let p = part.trim()
+        if !p.is_empty() { out.push(p.clone()) }
+    }
+    out
+}
+
+pub fn parse_args(args: Vec<str>) -> Settings fails { Refused } {
+    let s = Settings { paths: [], languages: [], ignore: [], strict: false, github: false }
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        match a {
+            "--strict" => s.strict = true,
+            "--github" => s.github = true,
+            "--languages" | "--ignore" => {
+                i += 1
+                if i >= args.len() { fail Refused { message: "$a needs a list" } }
+                if a == "--languages" { s.languages = split_list(args[i]) } else { s.ignore = split_list(args[i]) }
+            }
+            _ => {
+                if a.starts_with("-") { fail Refused { message: "unknown option $a; see lostlingo --help" } }
+                s.paths.push(a.clone())
+            }
+        }
+        i += 1
+    }
+    for name in s.ignore {
+        let known = false
+        for r in rules() {
+            if r.name == name { known = true }
+        }
+        if !known { fail Refused { message: "unknown rule \"$name\"; see lostlingo --rules" } }
+    }
+    if s.paths.len() == 0 { s.paths.push(".") }
+    s
+}
+
+priv fn skipped_folder(name: str) -> bool {
+    name.starts_with(".") || name == "DerivedData" || name == "Pods" || name == "Carthage" || name == "node_modules" || name == "build"
+}
+
+priv fn collect(dir: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(dir)?
+    let names: Vec<str> = []
+    let folders: Vec<str> = []
+    for e in entries {
+        if e.kind is .Dir {
+            if !skipped_folder(e.name) { folders.push(e.name.clone()) }
+        } else if e.kind is .File && e.name.ends_with(".xcstrings") {
+            names.push(e.name.clone())
+        }
+    }
+    names.sort()
+    folders.sort()
+    for n in names { out.push(if dir == "." { n.clone() } else { std.path.join(dir, n) }) }
+    for f in folders { collect(if dir == "." { f.clone() } else { std.path.join(dir, f) }, mut out)? }
+}
+
+/// Escapes `text` for a GitHub Actions command; `property` also escapes `:` and `,`.
+pub fn github_escape(text: str, property: bool) -> str {
+    let t = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    if property { t.replace(":", "%3A").replace(",", "%2C") } else { t }
+}
+
+priv fn short_key(key: str) -> str {
+    let one_line = key.replace("\n", "\\n")
+    if one_line.len() <= 60 { return one_line }
+    "${one_line[0..one_line.floor_char_boundary(57)]}..."
+}
+
+/// One output line for `f`.
+pub fn describe(path: str, f: Finding, github: bool) -> str {
+    let level = if f.severity == .Error { "error" } else { "warning" }
+    let lang = if f.lang.is_empty() { "" } else { " [${f.lang}]" }
+    let body = "\"${short_key(f.key)}\"$lang: ${f.message}"
+    if github {
+        return "::$level file=${github_escape(path, true)},line=${f.line},title=lostlingo ${f.rule}::${github_escape(body, false)}"
+    }
+    "$path:${f.line}: $level: $body (${f.rule})"
+}
+
+priv fn plural_s(n: u64, word: str) -> str { if n == 1 { "$n $word" } else { "$n ${word}s" } }
+
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Refused, std.sys.IoError } {
+    if args.contains("--help") || args.contains("-h") {
+        std.sys.Stdio.write_out(HELP)?
+        return 0
+    }
+    if args.contains("--version") {
+        std.sys.Stdio.write_out("lostlingo $VERSION\n")?
+        return 0
+    }
+    if args.contains("--rules") {
+        for r in rules() {
+            let level = if r.severity == .Error { "error  " } else { "warning" }
+            std.sys.Stdio.write_out("$level  ${r.name}: ${r.about}\n")?
+        }
+        return 0
+    }
+    let s = parse_args(args)?
+    let files: Vec<str> = []
+    for p in s.paths {
+        if p.ends_with(".xcstrings") { files.push(p.clone()) } else { collect(p, mut files)? }
+    }
+    if files.len() == 0 { fail Refused { message: "no .xcstrings files found" } }
+    let errors: u64 = 0
+    let warnings: u64 = 0
+    let unreadable: u64 = 0
+    for path in files {
+        let bytes = std.sys.Fs.read(path)?
+        let found = try {
+            let text = std.text.from_utf8_slice(bytes)?
+            lint(text, Options { languages: s.languages.clone(), ignore: s.ignore.clone() })?
+        } catch {
+            NotACatalog { message } => {
+                std.sys.Stdio.eprintln("lostlingo: $path: $message")
+                unreadable += 1
+                continue
+            }
+            std.Malformed { at } => {
+                std.sys.Stdio.eprintln("lostlingo: $path: not UTF-8 text (byte $at)")
+                unreadable += 1
+                continue
+            }
+            bad => {
+                std.sys.Stdio.eprintln("lostlingo: $path: ${bad.format_in(bytes)}")
+                unreadable += 1
+                continue
+            }
+        }
+        for f in found {
+            if f.severity == .Error { errors += 1 } else { warnings += 1 }
+            std.sys.Stdio.write_out("${describe(path, f, s.github)}\n")?
+        }
+    }
+    std.sys.Stdio.write_out("${plural_s(files.len(), "file")}, ${plural_s(errors, "error")}, ${plural_s(warnings, "warning")}\n")?
+    if unreadable > 0 { return 2 }
+    if errors > 0 || (s.strict && warnings > 0) { 1 } else { 0 }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        run(std.os.args())?
+    } catch {
+        Refused { message } => {
+            std.sys.Stdio.eprintln("lostlingo: $message")
+            2
+        }
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("lostlingo: $path: ${kind.message()}")
+            2
+        }
+    }
+}

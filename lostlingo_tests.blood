@@ -1,0 +1,131 @@
+namespace lostlingo
+
+/// A catalog with source language `en` and one entry `key` holding `body`.
+priv fn one(key: str, body: str) -> str {
+    "{\n  \"sourceLanguage\" : \"en\",\n  \"strings\" : {\n    ${std.json.encode(key)} : {$body}\n  },\n  \"version\" : \"1.0\"\n}"
+}
+
+priv fn unit(lang: str, value: str) -> str {
+    "${std.json.encode(lang)}:{\"stringUnit\":{\"state\":\"translated\",\"value\":${std.json.encode(value)}}}"
+}
+
+priv fn locs(items: Vec<str>) -> str { "\"localizations\":{${std.text.join(items, ",")}}" }
+
+/// The rules that fire, in order, joined by spaces.
+priv fn fired(text: str) -> str fails { std.json.Bad, NotACatalog } {
+    let names: Vec<str> = []
+    for f in lint(text, Options {})? { names.push(f.rule.clone()) }
+    std.text.join(names, " ")
+}
+
+priv fn pair(key: str, de: str) -> str fails { std.json.Bad, NotACatalog } {
+    fired(one(key, locs([unit("de", de)])))?
+}
+
+test "good translations pass" {
+    assert pair("Hello", "Hallo")? == ""
+    assert pair("%lld of %@", "%lld von %@")? == ""
+    assert pair("%1$$@ by %2$$@", "%2$$@: %1$$@")? == ""
+    assert pair("%lld", "%d")? == ""
+    assert pair("%.2f km", "%.1f km")? == ""
+    assert pair("%lld%% done", "%lld %% fertig")? == ""
+}
+
+test "a percent sign alone is plain text" {
+    assert pair("50 % off today", "Heute 50 % billiger")? == ""
+    assert pair("100%", "100 %")? == ""
+}
+
+test "wrong placeholders" {
+    assert pair("Hi %@", "Hallo")? == "placeholder"
+    assert pair("Hi", "Hallo %@")? == "placeholder"
+    assert pair("%lld items", "%@ Dinge")? == "placeholder"
+    assert pair("%@ has %lld", "%lld hat %@")? == "placeholder placeholder"
+}
+
+test "the source text wins over the key" {
+    let good = one("greeting", locs([unit("en", "Hi %@"), unit("de", "Hallo %@")]))
+    assert fired(good)? == ""
+    let bad = one("greeting", locs([unit("en", "Hi %@"), unit("de", "Hallo")]))
+    assert fired(bad)? == "placeholder"
+}
+
+test "missing, new and empty" {
+    let two = "{\"sourceLanguage\":\"en\",\"strings\":{\"A\":{${locs([unit("de", "A")])}},\"B\":{}}}"
+    let found = lint(two, Options {})?
+    assert found.len() == 1
+    assert found[0].rule == "missing" && found[0].key == "B" && found[0].lang == "de"
+    assert fired(one("A", "\"localizations\":{\"de\":{\"stringUnit\":{\"state\":\"new\",\"value\":\"\"}}}"))? == "missing"
+    assert pair("A", "")? == "empty"
+}
+
+test "keys that need no translation are left alone" {
+    let two = "{\"sourceLanguage\":\"en\",\"strings\":{\"\":{},\"A\":{${locs([unit("de", "A")])}},\"B\":{\"shouldTranslate\":false}}}"
+    assert fired(two)? == ""
+}
+
+test "listed languages are required" {
+    let found = lint(one("A", locs([unit("de", "A")])), Options { languages: ["de", "fr"] })?
+    assert found.len() == 1 && found[0].lang == "fr"
+}
+
+test "plurals" {
+    let forms = "\"one\":{\"stringUnit\":{\"state\":\"translated\",\"value\":\"1 Tag\"}}"
+    let other = "\"other\":{\"stringUnit\":{\"state\":\"translated\",\"value\":\"%lld Tage\"}}"
+    let bare = "\"other\":{\"stringUnit\":{\"state\":\"translated\",\"value\":\"Tage\"}}"
+    assert fired(one("%lld days", "\"localizations\":{\"de\":{\"variations\":{\"plural\":{$forms,$other}}}}"))? == ""
+    assert fired(one("%lld days", "\"localizations\":{\"de\":{\"variations\":{\"plural\":{$forms}}}}"))? == "plural-other"
+    assert fired(one("%lld days", "\"localizations\":{\"de\":{\"variations\":{\"plural\":{$other}}}}"))? == "plural-form"
+    assert fired(one("%lld days", "\"localizations\":{\"de\":{\"variations\":{\"plural\":{$forms,$bare}}}}"))? == "placeholder"
+    assert fired(one("%lld days", "\"localizations\":{\"ru\":{\"variations\":{\"plural\":{$forms,$other}}}}"))? == "plural-form"
+    assert fired(one("%lld days", "\"localizations\":{\"ja\":{\"variations\":{\"plural\":{$other}}}}"))? == ""
+}
+
+test "substitutions" {
+    let forms = "\"one\":{\"stringUnit\":{\"state\":\"translated\",\"value\":\"%arg Datei\"}},\"other\":{\"stringUnit\":{\"state\":\"translated\",\"value\":\"%arg Dateien\"}}"
+    let subs = "\"substitutions\":{\"files\":{\"argNum\":2,\"formatSpecifier\":\"lld\",\"variations\":{\"plural\":{$forms}}}}"
+    let body = "\"localizations\":{\"de\":{\"stringUnit\":{\"state\":\"translated\",\"value\":\"%1$$@ hat %#@files@\"},$subs}}"
+    assert fired(one("%@ has %lld files", body))? == ""
+    let wrong = fired(one("%@ has %lld files", body.replace("#@files", "#@file")))?
+    assert wrong.contains("substitution")
+}
+
+test "phrases need the app name" {
+    let body = "\"localizations\":{\"de\":{\"stringSet\":{\"state\":\"translated\",\"values\":[\"Start mit $${applicationName}\",\"Start\"]}}}"
+    assert fired(one("Start", body))? == "app-name"
+}
+
+test "stale and whitespace are warnings" {
+    let stale = lint(one("A", "\"extractionState\":\"stale\""), Options {})?
+    assert stale.len() == 1 && stale[0].rule == "stale" && stale[0].severity == .Warning
+    assert fired(one("k", locs([unit("en", "Name: "), unit("de", "Name:")])))? == "whitespace"
+}
+
+test "ignored rules stay silent" {
+    assert lint(one("A", locs([unit("de", "")])), Options { ignore: ["empty"] })?.len() == 0
+}
+
+test "line numbers point at the key" {
+    let found = lint(one("Say \"hi\"", locs([unit("de", "")])), Options {})?
+    assert found[0].line == 4
+}
+
+test "other files are refused" {
+    let empty: Option<Vec<Finding>> = try lint("{}", Options {})
+    assert empty.is_none()
+    let conflict: Option<Vec<Finding>> = try lint("<<<<<<< HEAD", Options {})
+    assert conflict.is_none()
+}
+
+test "options" {
+    let s = parse_args(["--languages", "de, fr", "--strict", "App"])?
+    assert s.languages.len() == 2 && s.languages[1] == "fr" && s.strict && s.paths[0] == "App"
+    assert (try { parse_args(["--nope"])? }).is_err()
+    assert (try { parse_args(["--ignore", "nope"])? }).is_err()
+    assert (try { parse_args(["--languages"])? }).is_err()
+}
+
+test "GitHub annotations are escaped" {
+    let f = Finding { severity: .Error, rule: "empty", key: "50%\nx", lang: "de", line: 7, message: "m" }
+    assert describe("a,b.xcstrings", f, true) == "::error file=a%2Cb.xcstrings,line=7,title=lostlingo empty::\"50%25\\nx\" [de]: m"
+}

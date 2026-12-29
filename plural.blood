@@ -1,0 +1,19 @@
+/// Plural categories that whole numbers use in each language (Unicode CLDR).
+namespace lostlingo
+
+/// The categories a translation into `lang` needs besides `other`. Unknown languages need none.
+/// French, Spanish, Italian and Portuguese also have `many`, but only for round millions, so it
+/// isn't asked for.
+pub fn needed_categories(lang: str) -> Vec<str> {
+    let base = lang.split("-")[0].split("_")[0].clone()
+    match base {
+        "ar" => ["zero", "one", "two", "few", "many"],
+        "ru" | "uk" | "be" | "pl" => ["one", "few", "many"],
+        "cs" | "sk" | "hr" | "sr" | "bs" | "ro" | "lt" => ["one", "few"],
+        "sl" => ["one", "two", "few"],
+        "he" => ["one", "two"],
+        "lv" => ["zero", "one"],
+        "en" | "de" | "nl" | "sv" | "da" | "nb" | "nn" | "no" | "fi" | "et" | "el" | "bg" | "hu" | "tr" | "ca" | "fr" | "es" | "it" | "pt" => ["one"],
+        _ => [],
+    }
+}
