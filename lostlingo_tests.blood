@@ -151,6 +151,7 @@ test "percent signs in formatted texts" {
     assert pair("Save 25%", "Spórolj 25%-ot")? == ""
     assert pair("100% safe", "100% sicher")? == ""
     assert fired(one("Save 25% off %@", ""))? == "percent"
+    assert pair("Open in %@", "In % @ öffnen")? == ""
 }
 
 test "named placeholders" {

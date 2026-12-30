@@ -126,7 +126,7 @@ What is left alone on purpose:
 - Keys without words, such as `%@`, need no translation. Neither do variants of the source language, such as British English, if the key itself is the text.
 - A `%` in a text without placeholders is a percent sign.
 
-The plural forms come from [Unicode CLDR](https://cldr.unicode.org) 49. The rules were tried on 105 catalogs from 29 open-source projects, and findings that turned out to be wrong led to fixes.
+The plural forms come from [Unicode CLDR](https://cldr.unicode.org) 49. The rules were tried on 105 catalogs from 32 open-source projects, and findings that turned out to be wrong led to fixes.
 
 ## Limits
 

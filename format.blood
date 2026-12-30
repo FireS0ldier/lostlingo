@@ -146,7 +146,8 @@ pub fn parse_format(text: str) -> Parsed {
                     out.placeholders.push(Placeholder { position: 0, kind: .Integer, name: "", label: "", doubtful: spaces, text: "*" })
                 }
                 let after_digit = i > 0 && is_digit(text.byte(i - 1))
-                let doubtful = spaces || (after_digit && position == 0 && !sized && kind != .Object)
+                // "% @" works like "%@", and nobody means a percent sign by it.
+                let doubtful = kind != .Object && (spaces || (after_digit && position == 0 && !sized))
                 out.placeholders.push(Placeholder { position, kind, name: "", label, doubtful, text: text[i..j + 1].clone() })
                 i = j + 1
                 continue
