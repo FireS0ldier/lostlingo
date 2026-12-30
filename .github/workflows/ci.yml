@@ -8,6 +8,7 @@ permissions:
 jobs:
   test:
     strategy:
+      fail-fast: false
       matrix:
         os: [macos-15, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
@@ -20,6 +21,9 @@ jobs:
           sh "$RUNNER_TEMP/install.sh" --version 0.0.26
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
       - run: blood check
+      - run: blood lint
       - run: blood test
       - run: mkdir -p dist && blood build lostlingo.main -o dist/lostlingo
       - run: tools/e2e.sh dist/lostlingo
+      - run: python3 tools/mutate.py dist/lostlingo example/Good.xcstrings
+      - run: python3 tools/plurals.py --check

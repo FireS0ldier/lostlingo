@@ -454,6 +454,12 @@ priv fn is_wordless(text: str) -> bool {
     true
 }
 
+/// Whether `key` was made by Interface Builder, as in "a1B-2c-D3e.title". Such texts stay in the
+/// storyboard, so the app shows the source text if a translation is missing.
+priv fn is_interface_key(key: str) -> bool {
+    key.len() > 11 && key.byte(3) == '-' && key.byte(6) == '-' && key.byte(10) == '.'
+}
+
 priv fn check_language(mut l: Linter, entry: std.json.Value, lang: str, source_lang: str) {
     let locs = entry.get_view("localizations")
     let loc: Option<view std.json.Value> = .None
@@ -478,7 +484,9 @@ priv fn check_language(mut l: Linter, entry: std.json.Value, lang: str, source_l
         }
         // British English may fall back to an American key, but not to a key such as "menu.title".
         let variant = !own_text && lang.split("-")[0] == source_lang.split("-")[0]
-        if !variant && !is_wordless(source_text) { l.add("missing", lang, "no translation") }
+        // Without a translation the app shows the key. That's fine for "%@", not for "unit.format".
+        let shows_source = !own_text || is_interface_key(l.key)
+        if !variant && !(shows_source && is_wordless(source_text)) { l.add("missing", lang, "no translation") }
         return
     }
     if !node.get_view("stringSet").is_none() {
@@ -508,7 +516,8 @@ priv fn check_language(mut l: Linter, entry: std.json.Value, lang: str, source_l
         }
         if u.value.is_empty() {
             let unused = u.category == "other" && !uses_other(lang)
-            if !is_wordless(text) && !unused { l.add("empty", lang, "the translation is empty$suffix") }
+            let nothing = is_wordless(text) && parse_format(text).placeholders.len() == 0
+            if !nothing && !unused { l.add("empty", lang, "the translation is empty$suffix") }
             continue
         }
         if u.state == "needs_review" { l.add("needs-review", lang, "marked for review$suffix") }

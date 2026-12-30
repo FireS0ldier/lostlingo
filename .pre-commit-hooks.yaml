@@ -1,0 +1,6 @@
+- id: lostlingo
+  name: LostLingo
+  description: Finds broken and missing translations in Xcode String Catalogs
+  entry: tools/run.sh
+  language: script
+  files: \.xcstrings$

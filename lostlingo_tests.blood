@@ -214,6 +214,10 @@ test "tokens of App Intents" {
 test "texts without words need no translation" {
     let two = "{\"sourceLanguage\":\"en\",\"strings\":{\"%@ – %lld\":{},\"A\":{${locs([unit("de", "A")])}}}}"
     assert fired(two)? == ""
+    // Here the app would show "unit.format" instead.
+    let named = "{\"sourceLanguage\":\"en\",\"strings\":{\"unit.format\":{${locs([unit("en", "%@ %@")])}},\"A\":{${locs([unit("de", "A")])}}}}"
+    assert fired(named)? == "missing"
+    assert pair("%@ – %@", "")? == "empty"
 }
 
 test "variants of the source language may use the key" {

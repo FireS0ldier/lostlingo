@@ -29,4 +29,35 @@ expect "missing files give 2" 2 "nope.xcstrings" nope.xcstrings
 expect "nothing to check gives 2" 2 "no .xcstrings files" empty
 expect "unknown options give 2" 2 "unknown option" --nope
 expect "help" 0 "Usage:" --help
+# valid NAME ARGS...: the output is JSON
+valid() {
+  name=$1; shift
+  if "$bin" "$@" 2>/dev/null | python3 -m json.tool >/dev/null; then echo "ok   $name"; else echo "FAIL $name"; fails=$((fails + 1)); fi
+}
+valid "JSON output parses" --format json App
+valid "SARIF output parses" --format sarif App
+expect "JSON names the file" 1 '"file": "App/Sub/L.xcstrings", "line": 25' --format json App
+expect "excluded folders are skipped" 2 "no .xcstrings files" --exclude Sub App
+expect "paths are tidied" 1 "
+App/Sub/L.xcstrings:25" ./App/
+expect "keys can be ignored" 1 "1 file, 3 errors" --ignore-keys "Delete*" App
+
+expect "a baseline is written" 0 "wrote 5 problems" --baseline known.json --write-baseline App
+expect "known problems are hidden" 0 "0 errors, 0 warnings (5 more in the baseline)" --baseline known.json App
+sed 's/"Abbrechen"/""/' "$root/example/Broken.xcstrings" > App/Sub/L.xcstrings
+expect "new problems are not" 1 "1 error, " --baseline known.json App
+cp "$root/example/Good.xcstrings" App/Sub/L.xcstrings
+expect "fixed problems are mentioned" 0 "5 problems in known.json did not occur" --baseline known.json App
+expect "a missing baseline gives 2" 2 "nope.json" --baseline nope.json App
+expect "writing needs a file name" 2 "needs --baseline" --write-baseline App
+cp "$root/example/Broken.xcstrings" App/Sub/L.xcstrings
+
+printf '{"paths": ["App"], "ignore": ["needs-review"], "baseline": "known.json"}' > .lostlingo.json
+expect "the config file is read" 0 "4 more in the baseline" --strict
+printf '{"language": ["de"]}' > other.json
+expect "unknown settings give 2" 2 'other.json: unknown setting "language"' --config other.json
+rm .lostlingo.json
+
+code=0; LOSTLINGO_BIN=$bin "$root/tools/run.sh" App >/dev/null || code=$?
+if [ "$code" = 1 ]; then echo "ok   tools/run.sh passes the exit code on"; else echo "FAIL tools/run.sh: exit $code"; fails=$((fails + 1)); fi
 [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }

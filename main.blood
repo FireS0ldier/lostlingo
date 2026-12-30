@@ -1,7 +1,7 @@
 /// `lostlingo`: a linter for Xcode String Catalogs.
 namespace lostlingo
 
-const VERSION: str = "0.1.0"
+const VERSION: str = "0.2.0"
 
 const HELP: str = """
 lostlingo: finds broken and missing translations in Xcode String Catalogs
