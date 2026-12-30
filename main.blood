@@ -1,7 +1,7 @@
 /// `lostlingo`: a linter for Xcode String Catalogs.
 namespace lostlingo
 
-const VERSION: str = "0.1.0"
+const VERSION: str = "0.2.0"
 
 const HELP: str = """
 lostlingo: finds broken and missing translations in Xcode String Catalogs
@@ -12,113 +12,90 @@ Usage:
 PATH is an .xcstrings file or a folder to search. Default: the current folder.
 
 Options:
-  --languages LIST   languages every key must have, such as de,fr
-                     (default: every language used in the file)
-  --ignore LIST      rules to skip, such as stale,needs-review
-  --strict           fail on warnings too
-  --github           print annotations for GitHub Actions
-  --rules            list the rules
+  --languages LIST    languages every key must have, such as de,fr
+                      (default: every language used in the file)
+  --ignore LIST       rules to skip, such as stale,needs-review
+  --ignore-keys LIST  keys to skip; * stands for any text, as in debug.*
+  --exclude LIST      files or folders to skip, such as Tests,Demo/*.xcstrings
+  --strict            fail on warnings too
+  --format NAME       text, github, json or sarif (default: text)
+  --github            the same as --format github
+  --baseline FILE     don't report the problems listed in FILE
+  --write-baseline    write today's problems to the baseline file and exit
+  --config FILE       settings file (default: .lostlingo.json, if there is one)
+  --rules             list the rules
   --help, --version
 
 Exit code: 0 no errors, 1 errors found, 2 a file or option was wrong.
 """
 
-/// A message for the user; the program exits with 2.
-pub struct Refused { pub message: str }
-
-pub struct Settings {
-    pub paths: Vec<str>,
-    pub languages: Vec<str>,
-    pub ignore: Vec<str>,
-    pub strict: bool,
-    pub github: bool,
-}
-
-priv fn split_list(text: str) -> Vec<str> {
-    let out: Vec<str> = []
-    for part in text.split(",") {
-        let p = part.trim()
-        if !p.is_empty() { out.push(p.clone()) }
-    }
-    out
-}
-
-pub fn parse_args(args: Vec<str>) -> Settings fails { Refused } {
-    let s = Settings { paths: [], languages: [], ignore: [], strict: false, github: false }
-    let i: u64 = 0
-    while i < args.len() {
-        let a = args[i].clone()
-        match a {
-            "--strict" => s.strict = true,
-            "--github" => s.github = true,
-            "--languages" | "--ignore" => {
-                i += 1
-                if i >= args.len() { fail Refused { message: "$a needs a list" } }
-                if a == "--languages" { s.languages = split_list(args[i]) } else { s.ignore = split_list(args[i]) }
-            }
-            _ => {
-                if a.starts_with("-") { fail Refused { message: "unknown option $a; see lostlingo --help" } }
-                s.paths.push(a.clone())
-            }
-        }
-        i += 1
-    }
-    for name in s.ignore {
-        let known = false
-        for r in rules() {
-            if r.name == name { known = true }
-        }
-        if !known { fail Refused { message: "unknown rule \"$name\"; see lostlingo --rules" } }
-    }
-    if s.paths.len() == 0 { s.paths.push(".") }
-    s
-}
-
 priv fn skipped_folder(name: str) -> bool {
     name.starts_with(".") || name == "DerivedData" || name == "Pods" || name == "Carthage" || name == "node_modules" || name == "build"
 }
 
-priv fn collect(dir: str, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+/// Whether `path` or a folder it is in matches one of `patterns`, by full path or by name.
+pub fn excluded(path: str, patterns: Vec<str>) -> bool {
+    let so_far = ""
+    for part in path.split("/") {
+        so_far = if so_far.is_empty() { part.clone() } else { "$so_far/$part" }
+        for p in patterns {
+            let plain = if p.ends_with("/") { p[0..p.len() - 1].clone() } else { p.clone() }
+            if matches(plain, so_far) || matches(plain, part) { return true }
+        }
+    }
+    false
+}
+
+/// `./App/` and `App` name the same folder, so findings and baselines use the short form.
+pub fn clean_path(path: str) -> str {
+    let p = path.clone()
+    while p.starts_with("./") && p.len() > 2 { p = p[2..p.len()].clone() }
+    while p.ends_with("/") && p.len() > 1 { p = p[0..p.len() - 1].clone() }
+    if p == "./" { "." } else { p }
+}
+
+priv fn collect(dir: str, exclude: Vec<str>, mut out: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
     let entries = std.sys.Fs.list(dir)?
     let names: Vec<str> = []
     let folders: Vec<str> = []
     for e in entries {
+        let path = if dir == "." { e.name.clone() } else { std.path.join(dir, e.name) }
+        if excluded(path, exclude) { continue }
         if e.kind is .Dir {
-            if !skipped_folder(e.name) { folders.push(e.name.clone()) }
+            if !skipped_folder(e.name) { folders.push(path.clone()) }
         } else if e.kind is .File && e.name.ends_with(".xcstrings") {
-            names.push(e.name.clone())
+            names.push(path.clone())
         }
     }
     names.sort()
     folders.sort()
-    for n in names { out.push(if dir == "." { n.clone() } else { std.path.join(dir, n) }) }
-    for f in folders { collect(if dir == "." { f.clone() } else { std.path.join(dir, f) }, mut out)? }
-}
-
-/// Escapes `text` for a GitHub Actions command; `property` also escapes `:` and `,`.
-pub fn github_escape(text: str, property: bool) -> str {
-    let t = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-    if property { t.replace(":", "%3A").replace(",", "%2C") } else { t }
-}
-
-priv fn short_key(key: str) -> str {
-    let one_line = key.replace("\n", "\\n")
-    if one_line.len() <= 60 { return one_line }
-    "${one_line[0..one_line.floor_char_boundary(57)]}..."
-}
-
-/// One output line for `f`.
-pub fn describe(path: str, f: Finding, github: bool) -> str {
-    let level = if f.severity == .Error { "error" } else { "warning" }
-    let lang = if f.lang.is_empty() { "" } else { " [${f.lang}]" }
-    let body = "\"${short_key(f.key)}\"$lang: ${f.message}"
-    if github {
-        return "::$level file=${github_escape(path, true)},line=${f.line},title=lostlingo ${f.rule}::${github_escape(body, false)}"
-    }
-    "$path:${f.line}: $level: $body (${f.rule})"
+    for n in names { out.push(n.clone()) }
+    for f in folders { collect(f, exclude, mut out)? }
 }
 
 priv fn plural_s(n: u64, word: str) -> str { if n == 1 { "$n $word" } else { "$n ${word}s" } }
+
+priv fn read_file(path: str) -> str needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    try { std.text.from_utf8_slice(bytes)? } catch {
+        std.Malformed { .. } => fail Refused { message: "$path: not UTF-8 text" }
+    }
+}
+
+priv fn read_settings(args: Vec<str>) -> Settings needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let s = parse_args(args)?
+    let config = s.config.clone()
+    if config.is_empty() && std.sys.Fs.exists(CONFIG_FILE)? { config = CONFIG_FILE.clone() }
+    if !config.is_empty() {
+        let text = read_file(config)?
+        try { merge_config(mut s, text)? } catch {
+            Refused { message } => fail Refused { message: "$config: $message" }
+        }
+    }
+    if s.paths.len() == 0 { s.paths.push(".") }
+    if s.write_baseline && s.baseline.is_empty() { fail Refused { message: "--write-baseline needs --baseline FILE" } }
+    s
+}
 
 priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Refused, std.sys.IoError } {
     if args.contains("--help") || args.contains("-h") {
@@ -131,25 +108,31 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Re
     }
     if args.contains("--rules") {
         for r in rules() {
-            let level = if r.severity == .Error { "error  " } else { "warning" }
-            std.sys.Stdio.write_out("$level  ${r.name}: ${r.about}\n")?
+            let pad = if r.severity == .Error { "error  " } else { "warning" }
+            std.sys.Stdio.write_out("$pad  ${r.name}: ${r.about}\n")?
         }
         return 0
     }
-    let s = parse_args(args)?
+    let s = read_settings(args)?
     let files: Vec<str> = []
-    for p in s.paths {
-        if p.ends_with(".xcstrings") { files.push(p.clone()) } else { collect(p, mut files)? }
+    for given in s.paths {
+        let p = clean_path(given)
+        if p.ends_with(".xcstrings") {
+            if !excluded(p, s.exclude) { files.push(p.clone()) }
+        } else {
+            collect(p, s.exclude, mut files)?
+        }
     }
     if files.len() == 0 { fail Refused { message: "no .xcstrings files found" } }
-    let errors: u64 = 0
-    let warnings: u64 = 0
+
+    let all: Vec<Located> = []
     let unreadable: u64 = 0
     for path in files {
         let bytes = std.sys.Fs.read(path)?
+        let options = Options { languages: s.languages.clone(), ignore: s.ignore.clone(), ignore_keys: s.ignore_keys.clone() }
         let found = try {
             let text = std.text.from_utf8_slice(bytes)?
-            lint(text, Options { languages: s.languages.clone(), ignore: s.ignore.clone() })?
+            lint(text, move options)?
         } catch {
             NotACatalog { message } => {
                 std.sys.Stdio.eprintln("lostlingo: $path: $message")
@@ -167,12 +150,46 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { Re
                 continue
             }
         }
-        for f in found {
-            if f.severity == .Error { errors += 1 } else { warnings += 1 }
-            std.sys.Stdio.write_out("${describe(path, f, s.github)}\n")?
+        for f in found { all.push(Located { path: path.clone(), finding: f.clone() }) }
+    }
+
+    if s.write_baseline {
+        // A file that can't be read would leave its problems out of the list.
+        if unreadable > 0 { return 2 }
+        std.sys.write_text(s.baseline, write_baseline(all))?
+        std.sys.Stdio.eprintln("lostlingo: wrote ${plural_s(all.len(), "problem")} to ${s.baseline}")
+        return 0
+    }
+    let known = Baseline.empty()
+    if !s.baseline.is_empty() {
+        let text = read_file(s.baseline)?
+        known = try { Baseline.parse(text)? } catch {
+            BadBaseline { message } => fail Refused { message: "${s.baseline}: $message" }
         }
     }
-    std.sys.Stdio.write_out("${plural_s(files.len(), "file")}, ${plural_s(errors, "error")}, ${plural_s(warnings, "warning")}\n")?
+    let shown: Vec<Located> = []
+    let errors: u64 = 0
+    let warnings: u64 = 0
+    for x in all {
+        if known.take(x) { continue }
+        if x.finding.severity == .Error { errors += 1 } else { warnings += 1 }
+        shown.push(x.clone())
+    }
+
+    match s.format {
+        .Json => std.sys.Stdio.write_out(to_json(shown, files.len(), errors, warnings))?,
+        .Sarif => std.sys.Stdio.write_out(to_sarif(shown, VERSION))?,
+        _ => {
+            for x in shown { std.sys.Stdio.write_out("${describe(x.path, x.finding, s.format == .Github)}\n")? }
+            let hidden = all.len() - shown.len()
+            let note = if hidden == 0 { "" } else { " ($hidden more in the baseline)" }
+            std.sys.Stdio.write_out("${plural_s(files.len(), "file")}, ${plural_s(errors, "error")}, ${plural_s(warnings, "warning")}$note\n")?
+        }
+    }
+    // With other paths or files left out, a rest says nothing.
+    if known.left() > 0 && unreadable == 0 && s.format == .Text {
+        std.sys.Stdio.eprintln("lostlingo: ${plural_s(known.left(), "problem")} in ${s.baseline} did not occur; if fixed, run --write-baseline")
+    }
     if unreadable > 0 { return 2 }
     if errors > 0 || (s.strict && warnings > 0) { 1 } else { 0 }
 }

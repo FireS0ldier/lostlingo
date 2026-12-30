@@ -1,0 +1,83 @@
+/// Writing findings: as text, GitHub annotations, JSON or SARIF.
+namespace lostlingo
+
+@derive(Copy, Eq, Show)
+pub enum Format { Text, Github, Json, Sarif }
+
+/// A finding and the file it is in.
+pub struct Located { pub path: str, pub finding: Finding }
+
+pub fn level(s: Severity) -> str { if s == .Error { "error" } else { "warning" } }
+
+/// Escapes `text` for a GitHub Actions command; `property` also escapes `:` and `,`.
+pub fn github_escape(text: str, property: bool) -> str {
+    let t = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    if property { t.replace(":", "%3A").replace(",", "%2C") } else { t }
+}
+
+priv fn short_key(key: str) -> str {
+    let one_line = key.replace("\n", "\\n")
+    if one_line.len() <= 60 { return one_line }
+    "${one_line[0..one_line.floor_char_boundary(57)]}..."
+}
+
+priv fn sentence(f: Finding) -> str {
+    let lang = if f.lang.is_empty() { "" } else { " [${f.lang}]" }
+    "\"${short_key(f.key)}\"$lang: ${f.message}"
+}
+
+/// One output line for `f`.
+pub fn describe(path: str, f: Finding, github: bool) -> str {
+    if github {
+        return "::${level(f.severity)} file=${github_escape(path, true)},line=${f.line},title=lostlingo ${f.rule}::${github_escape(sentence(f), false)}"
+    }
+    // A line break inside a phrase must not start a new line.
+    "$path:${f.line}: ${level(f.severity)}: ${sentence(f).replace("\n", "\\n")} (${f.rule})"
+}
+
+priv fn quote(text: str) -> str { std.json.encode(text) }
+
+pub fn to_json(all: Vec<Located>, files: u64, errors: u64, warnings: u64) -> str {
+    let rows: Vec<str> = []
+    for x in all {
+        let f = x.finding
+        rows.push("    {\"file\": ${quote(x.path)}, \"line\": ${f.line}, \"severity\": \"${level(f.severity)}\", \"rule\": \"${f.rule}\", \"key\": ${quote(f.key)}, \"language\": ${quote(f.lang)}, \"message\": ${quote(f.message)}}")
+    }
+    let body = if rows.len() == 0 { "[]" } else { "[\n${std.text.join(rows, ",\n")}\n  ]" }
+    "{\n  \"version\": 1,\n  \"files\": $files,\n  \"errors\": $errors,\n  \"warnings\": $warnings,\n  \"findings\": $body\n}\n"
+}
+
+/// `path` as a relative URI, with every byte escaped that isn't plain.
+pub fn uri_of(path: str) -> str {
+    let hex = "0123456789ABCDEF"
+    let out = std.bytes.Bytes.new()
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '/' || c == '.' || c == '-' || c == '_' || c == '~'
+        if plain {
+            out.push_byte(c)
+        } else {
+            out.push_byte('%')
+            out.push_byte(hex.byte((c / 16).to_u64()))
+            out.push_byte(hex.byte((c % 16).to_u64()))
+        }
+    }
+    out.to_str() ?? path.clone()
+}
+
+/// SARIF 2.1.0, the format GitHub code scanning reads.
+pub fn to_sarif(all: Vec<Located>, version: str) -> str {
+    let about: Vec<str> = []
+    for r in rules() {
+        about.push("          {\"id\": \"${r.name}\", \"shortDescription\": {\"text\": ${quote(r.about)}}, \"defaultConfiguration\": {\"level\": \"${level(r.severity)}\"}}")
+    }
+    let rows: Vec<str> = []
+    for x in all {
+        let f = x.finding
+        // Without the line, a finding stays the same when the file grows above it.
+        let id = "${f.rule}/${f.lang}/${f.key}/${f.message}"
+        rows.push("        {\"ruleId\": \"${f.rule}\", \"level\": \"${level(f.severity)}\", \"message\": {\"text\": ${quote(sentence(f))}}, \"locations\": [{\"physicalLocation\": {\"artifactLocation\": {\"uri\": ${quote(uri_of(x.path))}}, \"region\": {\"startLine\": ${f.line}}}}], \"partialFingerprints\": {\"lostlingo/v1\": ${quote(id)}}}")
+    }
+    let results = if rows.len() == 0 { "[]" } else { "[\n${std.text.join(rows, ",\n")}\n      ]" }
+    "{\n  \"$$schema\": \"https://json.schemastore.org/sarif-2.1.0.json\",\n  \"version\": \"2.1.0\",\n  \"runs\": [\n    {\n      \"tool\": {\n        \"driver\": {\n          \"name\": \"LostLingo\",\n          \"version\": \"$version\",\n          \"informationUri\": \"https://github.com/FireS0ldier/lostlingo\",\n          \"rules\": [\n${std.text.join(about, ",\n")}\n          ]\n        }\n      },\n      \"results\": $results\n    }\n  ]\n}\n"
+}

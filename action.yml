@@ -5,22 +5,30 @@ branding:
   color: red
 inputs:
   args:
-    description: Options and paths, such as "--languages de,fr MyApp"
-    default: "."
+    description: Options and paths, separated by spaces, such as "--languages de,fr MyApp"
+    default: ""
+  version:
+    description: "Release to use, such as 0.2.0 (default: the one that belongs to this version of the action)"
+    default: ""
+  sarif-file:
+    description: Also write the findings to this SARIF file, for GitHub code scanning
+    default: ""
 runs:
   using: composite
   steps:
-    - name: Install Blood and build lostlingo
-      shell: bash
-      run: |
-        curl -fsSL https://blood-lang.org/install.sh -o "$RUNNER_TEMP/blood-install.sh"
-        sh "$RUNNER_TEMP/blood-install.sh" --version 0.0.26
-        cd "$GITHUB_ACTION_PATH"
-        "$HOME/.blood/bin/blood" build lostlingo.main -o "$RUNNER_TEMP/lostlingo"
     - name: Check String Catalogs
       shell: bash
       env:
-        LOSTLINGO_ARGS: ${{ inputs.args }}
+        ARGS: ${{ inputs.args }}
+        VERSION: ${{ inputs.version }}
+        SARIF_FILE: ${{ inputs.sarif-file }}
       run: |
-        read -r -a args <<< "$LOSTLINGO_ARGS"
-        "$RUNNER_TEMP/lostlingo" --github "${args[@]}"
+        read -r -a args <<< "$ARGS" || true
+        if [ -n "$VERSION" ]; then export LOSTLINGO_VERSION="$VERSION"; fi
+        run="$GITHUB_ACTION_PATH/tools/run.sh"
+        if [ -n "$SARIF_FILE" ]; then
+          code=0
+          "$run" ${args[@]+"${args[@]}"} --format sarif > "$SARIF_FILE" || code=$?
+          if [ "$code" -gt 1 ]; then exit "$code"; fi
+        fi
+        "$run" ${args[@]+"${args[@]}"} --format github

@@ -1,0 +1,123 @@
+/// Settings from the command line and from `.lostlingo.json`.
+namespace lostlingo
+
+/// The config file that is read if it exists in the current folder.
+pub const CONFIG_FILE: str = ".lostlingo.json"
+
+/// A message for the user; the program exits with 2.
+pub struct Refused { pub message: str }
+
+pub struct Settings {
+    pub paths: Vec<str> = []
+    pub languages: Vec<str> = []
+    pub ignore: Vec<str> = []
+    pub ignore_keys: Vec<str> = []
+    pub exclude: Vec<str> = []
+    pub strict: bool = false
+    pub format: Format = .Text
+    /// Empty if there is none.
+    pub baseline: str = ""
+    pub write_baseline: bool = false
+    /// Empty to use `CONFIG_FILE` if it exists.
+    pub config: str = ""
+}
+
+priv fn split_list(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in text.split(",") {
+        let p = part.trim()
+        if !p.is_empty() { out.push(p.clone()) }
+    }
+    out
+}
+
+priv fn check_rules(names: Vec<str>) fails { Refused } {
+    for name in names {
+        let known = false
+        for r in rules() {
+            if r.name == name { known = true }
+        }
+        if !known { fail Refused { message: "unknown rule \"$name\"; see lostlingo --rules" } }
+    }
+}
+
+/// Reads only what the command line says; `merge_config` adds the rest.
+pub fn parse_args(args: Vec<str>) -> Settings fails { Refused } {
+    let s = Settings {}
+    let i: u64 = 0
+    while i < args.len() {
+        let a = args[i].clone()
+        let value = ""
+        if a == "--languages" || a == "--ignore" || a == "--ignore-keys" || a == "--exclude" || a == "--format" || a == "--baseline" || a == "--config" {
+            i += 1
+            if i >= args.len() { fail Refused { message: "$a needs a value" } }
+            value = args[i].clone()
+        }
+        match a {
+            "--strict" => s.strict = true,
+            "--github" => s.format = .Github,
+            "--write-baseline" => s.write_baseline = true,
+            "--languages" => s.languages = split_list(value),
+            "--ignore" => s.ignore = split_list(value),
+            "--ignore-keys" => s.ignore_keys = split_list(value),
+            "--exclude" => s.exclude = split_list(value),
+            "--baseline" => s.baseline = value.clone(),
+            "--config" => s.config = value.clone(),
+            "--format" => {
+                match value {
+                    "text" => s.format = .Text,
+                    "github" => s.format = .Github,
+                    "json" => s.format = .Json,
+                    "sarif" => s.format = .Sarif,
+                    _ => fail Refused { message: "unknown format \"$value\"; use text, github, json or sarif" },
+                }
+            }
+            _ => {
+                if a.starts_with("-") { fail Refused { message: "unknown option $a; see lostlingo --help" } }
+                s.paths.push(a.clone())
+            }
+        }
+        i += 1
+    }
+    check_rules(s.ignore)?
+    s
+}
+
+priv fn string_list(v: std.json.Value, name: str) -> Vec<str> fails { Refused } {
+    if !(v is .List { .. }) { fail Refused { message: "\"$name\" must be a list of texts" } }
+    let out: Vec<str> = []
+    for i in 0..v.len() {
+        let .Some(item) = v.at_view(i) else { continue }
+        if !(item is .Str { .. }) { fail Refused { message: "\"$name\" must be a list of texts" } }
+        out.push(item.as_str() ?? "")
+    }
+    out
+}
+
+/// Fills in what the command line left open from the text of a config file.
+pub fn merge_config(mut s: Settings, text: str) fails { Refused } {
+    let root = try { std.json.Value.parse(text)? } catch {
+        _ => fail Refused { message: "not valid JSON" }
+    }
+    if !(root is .Object { .. }) { fail Refused { message: "must be a JSON object" } }
+    for name in keys_of(root) {
+        let .Some(v) = root.get_view(name) else { continue }
+        match name {
+            "paths" => { if s.paths.len() == 0 { s.paths = string_list(v, name)? } }
+            "languages" => { if s.languages.len() == 0 { s.languages = string_list(v, name)? } }
+            "ignore" => { if s.ignore.len() == 0 { s.ignore = string_list(v, name)? } }
+            "ignoreKeys" => { if s.ignore_keys.len() == 0 { s.ignore_keys = string_list(v, name)? } }
+            "exclude" => { if s.exclude.len() == 0 { s.exclude = string_list(v, name)? } }
+            "strict" => {
+                let .Some(b) = v.as_bool() else { fail Refused { message: "\"strict\" must be true or false" } }
+                if b { s.strict = true }
+            }
+            "baseline" => {
+                if !(v is .Str { .. }) { fail Refused { message: "\"baseline\" must be a file name" } }
+                if s.baseline.is_empty() { s.baseline = v.as_str() ?? "" }
+            }
+            _ => fail Refused { message: "unknown setting \"$name\"" },
+        }
+    }
+    check_rules(s.ignore)?
+}

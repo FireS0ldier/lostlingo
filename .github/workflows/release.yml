@@ -1,0 +1,113 @@
+name: Release
+# Builds the downloads for every pull request, and publishes them for a tag such as v0.2.0.
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15, target: macos-arm64 }
+          - { os: ubuntu-24.04, target: linux-x86_64, triple: x86_64-linux-musl }
+          - { os: ubuntu-24.04-arm, target: linux-arm64, triple: aarch64-linux-musl }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood
+        run: |
+          curl -fsSL https://blood-lang.org/install.sh -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version 0.0.26
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Install musl, for programs that run on every Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy musl-dev
+      - name: Build
+        env:
+          TRIPLE: ${{ matrix.triple }}
+        run: |
+          mkdir -p dist
+          blood build lostlingo.main --release ${TRIPLE:+--target "$TRIPLE"} -o dist/lostlingo
+          file dist/lostlingo
+      - run: tools/e2e.sh dist/lostlingo
+      - run: tools/package.sh dist/lostlingo ${{ matrix.target }} out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lostlingo-${{ matrix.target }}
+          path: out/
+          if-no-files-found: error
+
+  # Runs the action the way other repositories do, with the downloads built above.
+  action:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/release
+          merge-multiple: true
+      - run: echo "LOSTLINGO_BASE_URL=file://$RUNNER_TEMP/release" >> "$GITHUB_ENV"
+      - name: A good catalog passes
+        uses: ./
+        with:
+          args: --languages de example/Good.xcstrings
+      - name: A broken catalog fails
+        id: broken
+        continue-on-error: true
+        uses: ./
+        with:
+          args: example/Broken.xcstrings
+          sarif-file: broken.sarif
+      - name: Check the outcome
+        env:
+          OUTCOME: ${{ steps.broken.outcome }}
+        run: |
+          [ "$OUTCOME" = failure ] || { echo "the broken catalog passed"; exit 1; }
+          python3 -c 'import json; r = json.load(open("broken.sarif"))["runs"][0]["results"]; print(len(r), "results"); assert len(r) == 5'
+      - name: A wrong checksum is refused
+        run: |
+          mkdir bad && cp "$RUNNER_TEMP"/release/* bad/
+          for f in bad/*.tar.gz; do echo x >> "$f"; done
+          code=0; XDG_CACHE_HOME="$RUNNER_TEMP/empty" LOSTLINGO_BASE_URL="file://$PWD/bad" tools/run.sh --version || code=$?
+          [ "$code" = 2 ]
+
+      - name: The pre-commit hook works
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          pipx install pre-commit
+          pre-commit try-repo . lostlingo --files example/Good.xcstrings
+          ! pre-commit try-repo . lostlingo --files example/Broken.xcstrings
+
+  publish:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, action]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n 's/^ *version: "\(.*\)".*/\1/p' package.blood)
+          [ "$TAG" = "v$version" ] || { echo "tag $TAG doesn't match version $version"; exit 1; }
+          awk -v v="## $version" 'index($0, "## ") == 1 { on = index($0, v) == 1; next } on' CHANGELOG.md > notes.md
+          test -s notes.md
+          gh release create "$TAG" out/* --title "LostLingo $version" --notes-file notes.md --verify-tag

@@ -1,19 +1,34 @@
-/// Plural categories that whole numbers use in each language (Unicode CLDR).
+/// Plural forms of whole numbers in each language.
+/// Made by tools/plurals.py from Unicode CLDR 49. Don't edit by hand.
 namespace lostlingo
 
-/// The categories a translation into `lang` needs besides `other`. Unknown languages need none.
-/// French, Spanish, Italian and Portuguese also have `many`, but only for round millions, so it
-/// isn't asked for.
-pub fn needed_categories(lang: str) -> Vec<str> {
-    let base = lang.split("-")[0].split("_")[0].clone()
-    match base {
-        "ar" => ["zero", "one", "two", "few", "many"],
-        "ru" | "uk" | "be" | "pl" => ["one", "few", "many"],
-        "cs" | "sk" | "hr" | "sr" | "bs" | "ro" | "lt" => ["one", "few"],
-        "sl" => ["one", "two", "few"],
-        "he" => ["one", "two"],
-        "lv" => ["zero", "one"],
-        "en" | "de" | "nl" | "sv" | "da" | "nb" | "nn" | "no" | "fi" | "et" | "el" | "bg" | "hu" | "tr" | "ca" | "fr" | "es" | "it" | "pt" => ["one"],
-        _ => [],
+/// The forms `lang` uses, or "" if CLDR doesn't know the language. `few:3` means the form covers
+/// several numbers and 3 is one of them. `other` is listed only if whole numbers use it.
+priv fn plural_row(lang: str) -> str {
+    match lang {
+        "af" | "ak" | "am" | "an" | "as" | "asa" | "ast" | "az" | "bal" | "bem" | "bez" | "bg" | "bho" | "bn" | "brx" | "ca" | "ce" | "cgg" | "chr" | "ckb" | "csw" | "da" | "de" | "doi" | "dv" | "ee" | "el" | "en" | "eo" | "es" | "et" | "eu" | "fa" | "ff" | "fi" | "fo" | "fr" | "fur" | "fy" | "gl" | "gsw" | "gu" | "guw" | "ha" | "haw" | "hi" | "hu" | "hy" | "ia" | "ie" | "io" | "it" | "jgo" | "jmc" | "ka" | "kab" | "kaj" | "kcg" | "kk" | "kkj" | "kl" | "kn" | "kok" | "kok-Latn" | "ks" | "ksb" | "ku" | "ky" | "lb" | "lg" | "lij" | "lld" | "ln" | "mas" | "mg" | "mgo" | "ml" | "mn" | "mr" | "nah" | "nb" | "nd" | "ne" | "nl" | "nn" | "nnh" | "no" | "nr" | "nso" | "ny" | "nyn" | "om" | "or" | "os" | "pa" | "pap" | "pcm" | "ps" | "pt" | "pt-PT" | "rm" | "rof" | "rwk" | "saq" | "sc" | "scn" | "sd" | "sdh" | "seh" | "si" | "sn" | "so" | "sq" | "ss" | "ssy" | "st" | "sv" | "sw" | "syr" | "ta" | "te" | "teo" | "ti" | "tig" | "tk" | "tn" | "tr" | "ts" | "ug" | "ur" | "uz" | "ve" | "vec" | "vo" | "vun" | "wa" | "wae" | "xh" | "xog" | "yi" | "zu" => "one other",
+        "ar" | "ars" => "zero one two few:4 many:12 other",
+        "be" | "ru" | "uk" => "one:21 few:3 many:5",
+        "blo" | "cv" | "ksh" | "lag" => "zero one other",
+        "br" => "one:21 two:22 few:4 other",
+        "bs" | "hr" | "lt" | "sh" | "sr" => "one:21 few:3 other",
+        "ceb" | "fil" | "tl" => "one:2 other",
+        "cs" | "shi" | "sk" => "one few:3 other",
+        "cy" => "zero one two few many other",
+        "dsb" | "hsb" | "sl" => "one:101 two:102 few:4 other",
+        "ga" => "one two few:4 many:8 other",
+        "gd" => "one:11 two:12 few:4 other",
+        "gv" => "one:11 two:12 few:20 other",
+        "he" | "iu" | "iw" | "naq" | "sat" | "se" | "sma" | "smi" | "smj" | "smn" | "sms" => "one two other",
+        "is" | "mk" => "one:21 other",
+        "kw" => "zero one two:22 few:23 many:41 other",
+        "lv" | "prg" => "zero:10 one:21 other",
+        "mo" | "ro" => "one few:2 other",
+        "mt" => "one two few:3 many:12 other",
+        "pl" => "one few:3 many:5",
+        "sgs" => "one:21 two few:4 other",
+        "tzm" => "one:11 other",
+        "bm" | "bo" | "dz" | "hnj" | "id" | "ig" | "ii" | "in" | "ja" | "jbo" | "jv" | "jw" | "kde" | "kea" | "km" | "ko" | "lkt" | "lo" | "ms" | "my" | "nqo" | "osa" | "sah" | "ses" | "sg" | "su" | "tg" | "th" | "to" | "tpi" | "und" | "vi" | "wo" | "yo" | "yue" | "zh" => "other",
+        _ => "",
     }
 }
