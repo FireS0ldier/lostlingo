@@ -1,0 +1,75 @@
+/// The baseline: a list of known problems that are not reported again.
+namespace lostlingo
+
+/// Known problems, each with the number of times it may occur.
+pub struct Baseline { priv counts: Map<str, u64> }
+
+pub struct BadBaseline { pub message: str }
+
+/// What makes two problems the same: everything but the line and the message.
+priv struct Known { path: str, rule: str, lang: str, key: str }
+
+priv fn Known.id(k: Known) -> str {
+    std.text.join([std.json.encode(k.path), k.rule.clone(), k.lang.clone(), std.json.encode(k.key)], "\t")
+}
+
+priv fn id_of(x: Located) -> str {
+    let f = x.finding
+    let k = Known { path: x.path.clone(), rule: f.rule.clone(), lang: f.lang.clone(), key: f.key.clone() }
+    k.id()
+}
+
+pub fn Baseline.empty() -> Baseline { Baseline { counts: Map.new() } }
+
+pub fn Baseline.parse(text: str) -> Baseline fails { BadBaseline } {
+    let root = try { std.json.Value.parse(text)? } catch {
+        _ => fail BadBaseline { message: "not valid JSON" }
+    }
+    let .Some(rows) = root.get_view("problems") else { fail BadBaseline { message: "no \"problems\"; is this a baseline?" } }
+    let out = Baseline.empty()
+    for i in 0..rows.len() {
+        let .Some(r) = rows.at_view(i) else { continue }
+        let n: u64 = 1
+        if r.get_view("count") is .Some(c) { n = c.as_u64() ?? 1 }
+        let k = Known { path: text_field(r, "file"), rule: text_field(r, "rule"), lang: text_field(r, "language"), key: text_field(r, "key") }
+        out.counts.insert(k.id(), n)
+    }
+    out
+}
+
+/// Whether `x` is a known problem. Each known problem counts only as often as it was recorded.
+pub fn Baseline.take(mut b: Baseline, x: Located) -> bool {
+    let id = id_of(x)
+    let left = b.counts.lookup(id) ?? 0
+    if left == 0 { return false }
+    b.counts.insert(id, left - 1)
+    true
+}
+
+/// Known problems that `take` was never asked about: they are fixed.
+pub fn Baseline.left(b: Baseline) -> u64 {
+    let n: u64 = 0
+    for k in b.counts.keys_view() { n += b.counts.lookup(k) ?? 0 }
+    n
+}
+
+/// A baseline that covers `all`, with one problem per line so that changes are easy to review.
+pub fn write_baseline(all: Vec<Located>) -> str {
+    let counts: Map<str, u64> = Map.new()
+    for x in all {
+        let id = id_of(x)
+        counts.insert(id.clone(), (counts.lookup(id) ?? 0) + 1)
+    }
+    let ids: Vec<str> = []
+    for k in counts.keys_view() { ids.push(k.clone()) }
+    ids.sort()
+    let rows: Vec<str> = []
+    for id in ids {
+        let p = id.split("\t")
+        let n = counts.lookup(id) ?? 1
+        let count = if n == 1 { "" } else { ", \"count\": $n" }
+        rows.push("    {\"file\": ${p[0]}, \"rule\": \"${p[1]}\", \"language\": ${std.json.encode(p[2])}, \"key\": ${p[3]}$count}")
+    }
+    let body = if rows.len() == 0 { "[]" } else { "[\n${std.text.join(rows, ",\n")}\n  ]" }
+    "{\n  \"version\": 1,\n  \"problems\": $body\n}\n"
+}

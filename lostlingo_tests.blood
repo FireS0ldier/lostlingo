@@ -77,7 +77,7 @@ test "plurals" {
     assert fired(one("%lld days", "\"localizations\":{\"de\":{\"variations\":{\"plural\":{$forms}}}}"))? == "plural-other"
     assert fired(one("%lld days", "\"localizations\":{\"de\":{\"variations\":{\"plural\":{$other}}}}"))? == "plural-form"
     assert fired(one("%lld days", "\"localizations\":{\"de\":{\"variations\":{\"plural\":{$forms,$bare}}}}"))? == "placeholder"
-    assert fired(one("%lld days", "\"localizations\":{\"ru\":{\"variations\":{\"plural\":{$forms,$other}}}}"))? == "plural-form"
+    assert fired(one("%lld days", "\"localizations\":{\"ru\":{\"variations\":{\"plural\":{$forms,$other}}}}"))? == "plural-form plural-number"
     assert fired(one("%lld days", "\"localizations\":{\"ja\":{\"variations\":{\"plural\":{$other}}}}"))? == ""
 }
 
@@ -118,14 +118,162 @@ test "other files are refused" {
 }
 
 test "options" {
-    let s = parse_args(["--languages", "de, fr", "--strict", "App"])?
+    let s = parse_args(["--languages", "de, fr", "--strict", "App", "--format", "sarif"])?
+    assert s.format == .Sarif
     assert s.languages.len() == 2 && s.languages[1] == "fr" && s.strict && s.paths[0] == "App"
     assert (try { parse_args(["--nope"])? }).is_err()
     assert (try { parse_args(["--ignore", "nope"])? }).is_err()
     assert (try { parse_args(["--languages"])? }).is_err()
+    assert (try { parse_args(["--format", "xml"])? }).is_err()
 }
 
 test "GitHub annotations are escaped" {
     let f = Finding { severity: .Error, rule: "empty", key: "50%\nx", lang: "de", line: 7, message: "m" }
     assert describe("a,b.xcstrings", f, true) == "::error file=a%2Cb.xcstrings,line=7,title=lostlingo empty::\"50%25\\nx\" [de]: m"
+}
+
+/// A plural for `lang` from pairs of form and text.
+priv fn plural(lang: str, forms: Vec<str>) -> str {
+    let out: Vec<str> = []
+    for f in forms {
+        let p = f.split("=")
+        out.push("\"${p[0]}\":{\"stringUnit\":{\"state\":\"translated\",\"value\":${std.json.encode(p[1])}}}")
+    }
+    "\"$lang\":{\"variations\":{\"plural\":{${std.text.join(out, ",")}}}}"
+}
+
+test "percent signs in formatted texts" {
+    // Foundation reads "% s" as a C string here and can crash.
+    assert pair("%lld%% safe", "%lld%%, 100% sicher")? == "percent"
+    assert pair("%lld%% done", "%lld % fertig")? == "percent"
+    assert pair("%lld%%", "%lld%")? == "percent"
+    // Without placeholders the text is not formatted.
+    assert pair("Save 25%", "Spórolj 25%-ot")? == ""
+    assert pair("100% safe", "100% sicher")? == ""
+    assert fired(one("Save 25% off %@", ""))? == "percent"
+}
+
+test "named placeholders" {
+    assert pair("%(count)lld of %(name)@", "%(count)lld von %(name)@")? == ""
+    assert pair("%1$$(count)lld of %2$$(name)@", "%2$$(name)@: %1$$(count)lld")? == ""
+    assert pair("%(count)lld new", "%(count) neu")? == "placeholder"
+    assert pair("%(a)@ by %(b)@", "%(b)@: %(a)@")? == "placeholder placeholder"
+}
+
+test "a star takes an argument of its own" {
+    assert pair("%*d of %@", "%*d von %@")? == ""
+    assert pair("%*d of %@", "%d von %@")? == "placeholder placeholder"
+}
+
+test "the key tells what the code passes" {
+    // The source text may ignore an argument that a translation uses.
+    assert fired(one("starred %lld", locs([unit("en", "starred"), unit("de", "%lld Sterne")])))? == ""
+    assert fired(one("starred %lld", locs([unit("en", "%@ starred")])))? == "placeholder"
+}
+
+test "forms for several numbers must show the number" {
+    let en = plural("en", ["one=1 day", "other=%lld days"])
+    let ru = plural("ru", ["one=1 день", "few=%lld дня", "many=%lld дней", "other=%lld дня"])
+    assert fired(one("%lld days", locs([en.clone(), ru])))? == "plural-number"
+    let good = plural("ru", ["one=%lld день", "few=%lld дня", "many=%lld дней", "other="])
+    assert fired(one("%lld days", locs([en.clone(), good])))? == ""
+    assert fired(one("%lld days", locs([en, plural("de", ["one=Ein Tag", "other=%lld Tage"])])))? == ""
+}
+
+test "one missing form can be served by an unused other" {
+    let en = plural("en", ["one=%lld day", "other=%lld days"])
+    let pl = plural("pl", ["one=%lld dzień", "few=%lld dni", "other=%lld dni"])
+    assert fired(one("%lld days", locs([en.clone(), pl])))? == ""
+    assert fired(one("%lld days", locs([en, plural("pl", ["one=%lld dzień", "other=%lld dni"])])))? == "plural-form"
+}
+
+test "plural forms follow CLDR" {
+    assert std.text.join(needed_categories("ar"), " ") == "zero one two few many"
+    assert std.text.join(needed_categories("pt-PT"), " ") == "one"
+    assert std.text.join(needed_categories("sr-Latn"), " ") == "one few"
+    assert needed_categories("zh-Hant").len() == 0
+    assert needed_categories("vi").len() == 0
+    assert needed_categories("tlh").len() == 0
+}
+
+test "substitutions that only pick a form" {
+    let sub = "\"substitutions\":{\"n\":{\"formatSpecifier\":\"lld\",\"variations\":{\"plural\":{\"one\":{\"stringUnit\":{\"state\":\"translated\",\"value\":\"%2$$@ follower\"}},\"other\":{\"stringUnit\":{\"state\":\"translated\",\"value\":\"%2$$@ followers\"}}}}}}"
+    let en = "\"en\":{\"stringUnit\":{\"state\":\"translated\",\"value\":\"%#@n@\"},$sub}"
+    assert fired(one("followers %lld %@", locs([en.clone(), unit("ko", "팔로워 %2$$@명")])))? == ""
+    assert fired(one("followers %lld %@", locs([en, unit("ko", "팔로워")])))? == "placeholder"
+}
+
+test "tokens of App Intents" {
+    assert pair("Open $${target}", "$${target} öffnen")? == ""
+    assert pair("Open $${target}", "Öffnen")? == "token"
+    assert pair("Open $${target}", "$${ziel} öffnen")? == "token token"
+    let set_ = "\"localizations\":{\"en\":{\"stringSet\":{\"state\":\"translated\",\"values\":[\"Open $${page} in $${applicationName}\"]}},\"de\":{\"stringSet\":{\"state\":\"translated\",\"values\":[\"$${applicationName} öffnen\",\"$${seite} in $${applicationName}\"]}}}"
+    assert fired(one("Open $${page} in $${applicationName}", set_))? == "token"
+}
+
+test "texts without words need no translation" {
+    let two = "{\"sourceLanguage\":\"en\",\"strings\":{\"%@ – %lld\":{},\"A\":{${locs([unit("de", "A")])}}}}"
+    assert fired(two)? == ""
+}
+
+test "variants of the source language may use the key" {
+    let text = "{\"sourceLanguage\":\"en\",\"strings\":{\"Color\":{${locs([unit("en-GB", "Colour")])}},\"OK then\":{},\"menu.title\":{${locs([unit("en", "Menu")])}}}}"
+    let found = lint(text, Options {})?
+    assert found.len() == 1 && found[0].key == "menu.title" && found[0].lang == "en-GB"
+}
+
+test "languages without spaces between words" {
+    assert fired(one("k", locs([unit("en", "Starred: "), unit("ja", "お気に入り：")])))? == ""
+    assert fired(one("k", locs([unit("en", "Best"), unit("ko", "최고 ")])))? == "whitespace"
+}
+
+test "duplicate keys" {
+    assert fired("{\"sourceLanguage\":\"en\",\"strings\":{\"A\":{},\"A\":{}}}")? == "duplicate-key"
+}
+
+test "patterns and ignored keys" {
+    assert matches("debug.*", "debug.menu") && !matches("debug.*", "a.debug.x")
+    assert matches("*a*b", "xxayyb") && matches("*", "") && !matches("a", "ab")
+    let options = Options { languages: ["de"], ignore_keys: ["debug.*"] }
+    assert lint("{\"sourceLanguage\":\"en\",\"strings\":{\"debug.a\":{}}}", move options)?.len() == 0
+    assert excluded("App/Tests/L.xcstrings", ["Tests"]) && excluded("Demo/a.xcstrings", ["Demo/*.xcstrings"])
+    assert !excluded("App/L.xcstrings", ["Tests/"])
+    assert clean_path("./App/") == "App" && clean_path(".") == "."
+}
+
+test "a key named like a JSON field keeps its own line" {
+    let text = "{\n  \"sourceLanguage\" : \"en\",\n  \"strings\" : {\n    \"A\" : {\n      \"localizations\" : {\n        \"de\" : {\n          \"stringUnit\" : {\n            \"state\" : \"translated\",\n            \"value\" : \"A\"\n          }\n        }\n      }\n    },\n    \"state\" : {\n    }\n  }\n}"
+    let found = lint(text, Options {})?
+    assert found.len() == 1 && found[0].line == 14
+}
+
+test "config files" {
+    let s = parse_args(["--languages", "fr"])?
+    merge_config(mut s, "{\"languages\":[\"de\"],\"ignore\":[\"stale\"],\"strict\":true,\"paths\":[\"App\"]}")?
+    assert s.languages[0] == "fr" && s.ignore[0] == "stale" && s.strict && s.paths[0] == "App"
+    for bad in ["{\"langs\":[]}", "{\"languages\":\"de\"}", "{\"ignore\":[\"nope\"]}", "[]", "{", "{\"strict\":1}"] {
+        let t = Settings {}
+        assert (try { merge_config(mut t, bad)? }).is_err()
+    }
+}
+
+priv fn sample(message: str) -> Located {
+    Located { path: "a b.xcstrings", finding: Finding { severity: .Error, rule: "placeholder", key: "K \"1\"", lang: "de", line: 3, message: message.clone() } }
+}
+
+test "a baseline hides only what it lists" {
+    let b = Baseline.parse(write_baseline([sample("x"), sample("y")]))?
+    assert b.left() == 2
+    assert b.take(sample("moved")) && b.take(sample("y")) && !b.take(sample("new"))
+    assert b.left() == 0
+    assert (try { Baseline.parse("{}")? }).is_err()
+}
+
+test "JSON and SARIF are valid" {
+    let j = std.json.Value.parse(to_json([sample("m")], 1, 1, 0))?
+    assert j.get("findings")?.len() == 1
+    let s = std.json.Value.parse(to_sarif([sample("m")], "1.0"))?
+    assert s.get("runs")?.len() == 1
+    assert to_sarif([sample("m")], "1.0").contains("a%20b.xcstrings")
+    assert std.json.Value.parse(to_json([], 0, 0, 0))?.get("findings")?.len() == 0
 }
