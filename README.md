@@ -1,6 +1,7 @@
 # LostLingo
 
 [![CI](https://github.com/FireS0ldier/lostlingo/actions/workflows/ci.yml/badge.svg)](https://github.com/FireS0ldier/lostlingo/actions/workflows/ci.yml)
+[![BloodPkg](https://bloodpkg.org/badge/fires0ldier/lostlingo.svg)](https://bloodpkg.org/pkg/fires0ldier/lostlingo/)
 
 A linter for Xcode String Catalogs (`.xcstrings`). It finds translations that are missing, empty or broken before your users do.
 
