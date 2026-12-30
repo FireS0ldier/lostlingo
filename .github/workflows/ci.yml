@@ -27,3 +27,19 @@ jobs:
       - run: tools/e2e.sh dist/lostlingo
       - run: python3 tools/mutate.py dist/lostlingo example/Good.xcstrings
       - run: python3 tools/plurals.py --check
+
+  # Uses the published action the way other repositories do.
+  released:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: FireS0ldier/lostlingo@v0.2.0
+        with:
+          args: example/Good.xcstrings
+      - id: broken
+        continue-on-error: true
+        uses: FireS0ldier/lostlingo@v0.2.0
+        with:
+          args: example/Broken.xcstrings
+      - run: '[ "${{ steps.broken.outcome }}" = failure ]'
